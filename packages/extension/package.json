@@ -171,7 +171,7 @@
     "package": "vsce package --no-yarn --no-dependencies --allow-star-activation"
   },
   "dependencies": {
-    "ws": "^8.16.0"
+    "ws": "^8.21.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.10",
