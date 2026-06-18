@@ -2,8 +2,8 @@
 // Regenerates landing/docs-bundle.js from the docs/ source files.
 // Run from the repo root: node scripts/bundle-docs.js
 
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
 
@@ -32,4 +32,6 @@ out += "};\n";
 
 const outPath = path.join(root, "landing", "docs-bundle.js");
 fs.writeFileSync(outPath, out);
-console.log(`Written ${fs.statSync(outPath).size} bytes → landing/docs-bundle.js`);
+console.log(
+  `Written ${fs.statSync(outPath).size} bytes → landing/docs-bundle.js`,
+);

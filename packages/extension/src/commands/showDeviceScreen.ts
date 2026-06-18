@@ -1,199 +1,255 @@
-import * as vscode from 'vscode';
-import type { CommandDeps } from './index';
+import * as vscode from "vscode";
+import type { CommandDeps } from "./index";
 
 export class DeviceScreenViewProvider implements vscode.WebviewViewProvider {
-    public static readonly viewType = 'nanoDrift.deviceScreenView';
+  public static readonly viewType = "nanoDrift.deviceScreenView";
 
-    private _view?: vscode.WebviewView;
-    private readonly _deps: CommandDeps;
-    private readonly _context: vscode.ExtensionContext;
+  private _view?: vscode.WebviewView;
+  private readonly _deps: CommandDeps;
+  private readonly _context: vscode.ExtensionContext;
 
-    constructor(context: vscode.ExtensionContext, deps: CommandDeps) {
-        this._context = context;
-        this._deps = deps;
+  constructor(context: vscode.ExtensionContext, deps: CommandDeps) {
+    this._context = context;
+    this._deps = deps;
+  }
+
+  public resolveWebviewView(
+    webviewView: vscode.WebviewView,
+    _ctx: vscode.WebviewViewResolveContext,
+    _token: vscode.CancellationToken,
+  ): void {
+    this._view = webviewView;
+
+    const { daemonClient } = this._deps;
+    const config = vscode.workspace.getConfiguration("nanoDrift");
+    const daemonPort = config.get<number>("daemonPort", 27183);
+    const streamCodec = config.get<"png" | "h264">("streamCodec", "png");
+
+    webviewView.webview.options = { enableScripts: true };
+    webviewView.webview.html = buildWebviewHtml(daemonPort, streamCodec);
+
+    // Send the current device screen resolution so the canvas sizes correctly
+    // before the first frame arrives.
+    const serial = daemonClient.getActiveDevice();
+    if (serial) {
+      void webviewView.webview.postMessage({
+        type: "deviceName",
+        name: serial,
+      });
+      daemonClient
+        .getScreenSize(serial)
+        .then((size) => {
+          void webviewView.webview.postMessage({
+            type: "screenSize",
+            width: size.width,
+            height: size.height,
+          });
+        })
+        .catch(() => {
+          // Device unavailable — webview will resize itself on the first frame
+        });
     }
 
-    public resolveWebviewView(
-        webviewView: vscode.WebviewView,
-        _ctx: vscode.WebviewViewResolveContext,
-        _token: vscode.CancellationToken
-    ): void {
-        this._view = webviewView;
+    webviewView.webview.onDidReceiveMessage(
+      (message: {
+        type: string;
+        x?: number;
+        y?: number;
+        x1?: number;
+        y1?: number;
+        x2?: number;
+        y2?: number;
+        duration?: number;
+        keycode?: number;
+        text?: string;
+        url?: string;
+      }) => {
+        switch (message.type) {
+          case "tap":
+            if (message.x !== undefined && message.y !== undefined) {
+              void daemonClient.sendTap(message.x, message.y);
+            }
+            break;
+          case "swipe":
+            if (
+              message.x1 !== undefined &&
+              message.y1 !== undefined &&
+              message.x2 !== undefined &&
+              message.y2 !== undefined
+            ) {
+              void daemonClient.sendSwipe(
+                message.x1,
+                message.y1,
+                message.x2,
+                message.y2,
+                message.duration,
+              );
+            }
+            break;
+          case "key":
+            if (message.keycode !== undefined) {
+              daemonClient.sendKey(message.keycode).catch(() => undefined);
+            }
+            break;
+          case "text":
+            if (message.text) {
+              daemonClient.sendText(message.text).catch(() => undefined);
+            }
+            break;
+          case "openUrl":
+            if (typeof message.url === "string") {
+              void vscode.env.openExternal(vscode.Uri.parse(message.url, true));
+            }
+            break;
+          case "openSettings":
+            void vscode.commands.executeCommand(
+              "workbench.action.openSettings",
+              "nanoDrift",
+            );
+            break;
+          case "runOnTheFly":
+            void vscode.commands.executeCommand("nanoDrift.runOnTheFly");
+            break;
+          case "screenshot": {
+            void (async () => {
+              try {
+                const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+                if (!folder) {
+                  void webviewView.webview.postMessage({
+                    type: "toast",
+                    level: "error",
+                    text: "Open a workspace folder to save screenshots.",
+                  });
+                  return;
+                }
 
-        const { daemonClient } = this._deps;
-        const config = vscode.workspace.getConfiguration('nanoDrift');
-        const daemonPort = config.get<number>('daemonPort', 27183);
-        const streamCodec = config.get<'png' | 'h264'>('streamCodec', 'png');
-
-        webviewView.webview.options = { enableScripts: true };
-        webviewView.webview.html = buildWebviewHtml(daemonPort, streamCodec);
-
-        // Send the current device screen resolution so the canvas sizes correctly
-        // before the first frame arrives.
-        const serial = daemonClient.getActiveDevice();
-        if (serial) {
-            void webviewView.webview.postMessage({ type: 'deviceName', name: serial });
-            daemonClient.getScreenSize(serial).then((size) => {
-                void webviewView.webview.postMessage({ type: 'screenSize', width: size.width, height: size.height });
-            }).catch(() => {
-                // Device unavailable — webview will resize itself on the first frame
-            });
-        }
-
-        webviewView.webview.onDidReceiveMessage(
-            (message: {
-                type: string;
-                x?: number; y?: number;
-                x1?: number; y1?: number; x2?: number; y2?: number;
-                duration?: number;
-                keycode?: number;
-                text?: string;
-                url?: string;
-            }) => {
-                switch (message.type) {
-                    case 'tap':
-                        if (message.x !== undefined && message.y !== undefined) {
-                            void daemonClient.sendTap(message.x, message.y);
-                        }
-                        break;
-                    case 'swipe':
-                        if (
-                            message.x1 !== undefined && message.y1 !== undefined &&
-                            message.x2 !== undefined && message.y2 !== undefined
-                        ) {
-                            void daemonClient.sendSwipe(message.x1, message.y1, message.x2, message.y2, message.duration);
-                        }
-                        break;
-                    case 'key':
-                      if (message.keycode !== undefined) {
-                        daemonClient.sendKey(message.keycode).catch(() => undefined);
-                      }
-                      break;
-                    case 'text':
-                      if (message.text) {
-                        daemonClient.sendText(message.text).catch(() => undefined);
-                      }
-                      break;
-                    case 'openUrl':
-                        if (typeof message.url === 'string') {
-                            void vscode.env.openExternal(vscode.Uri.parse(message.url, true));
-                        }
-                        break;
-                    case 'openSettings':
-                        void vscode.commands.executeCommand(
-                            'workbench.action.openSettings',
-                            'nanoDrift'
-                        );
-                        break;
-                    case 'runOnTheFly':
-                        void vscode.commands.executeCommand('nanoDrift.runOnTheFly');
-                        break;
-                  case 'screenshot': {
-                    void (async () => {
-                      try {
-                        const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-                        if (!folder) {
-                          void webviewView.webview.postMessage({
-                            type: 'toast',
-                            level: 'error',
-                            text: 'Open a workspace folder to save screenshots.'
-                          });
-                          return;
-                        }
-
-                        const pngBase64 = await daemonClient.screenshot();
-                        const buf = Buffer.from(pngBase64, 'base64');
-                        const ts = new Date().toISOString().split(':').join('-').split('.').join('-');
-                        const screenshotsDir = vscode.Uri.joinPath(folder, '.nano-drift', 'screenshots');
-                        await vscode.workspace.fs.createDirectory(screenshotsDir);
-                        const fileName = `screenshot-${ts}.png`;
-                        const outUri = vscode.Uri.joinPath(screenshotsDir, fileName);
-                        await vscode.workspace.fs.writeFile(outUri, new Uint8Array(buf));
-                        void webviewView.webview.postMessage({
-                          type: 'toast',
-                          level: 'success',
-                          text: `Saved ${fileName}`
-                        });
-                        const choice = await vscode.window.showInformationMessage(
-                          `Screenshot saved: .nano-drift/screenshots/${fileName}`,
-                          'Open'
-                        );
-                        if (choice === 'Open') {
-                          void vscode.commands.executeCommand('vscode.open', outUri);
-                        }
-                      } catch (err: unknown) {
-                        const msg = err instanceof Error ? err.message : String(err);
-                        void webviewView.webview.postMessage({ type: 'toast', level: 'error', text: `Screenshot failed: ${msg}` });
-                        void vscode.window.showErrorMessage(`Screenshot failed: ${msg}`);
-                      }
-                    })();
-                    break;
-                  }
-                  case 'rotate':
-                    daemonClient.rotate()
-                      .then(() => webviewView.webview.postMessage({
-                        type: 'toast',
-                        level: 'success',
-                        text: 'Rotation toggled.'
-                      }))
-                      .catch((err: unknown) => {
-                        const msg = err instanceof Error ? err.message : String(err);
-                        void webviewView.webview.postMessage({ type: 'toast', level: 'error', text: `Rotate failed: ${msg}` });
-                        void vscode.window.showErrorMessage(
-                          `Rotate failed: ${msg}`
-                        );
-                      });
-                    break;
-                  case 'killApp': {
-                    void (async () => {
-                      try {
-                        let pkg = vscode.workspace.getConfiguration('nanoDrift').get<string>('packageName', '').trim();
-                        if (!pkg) {
-                          const folderPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-                          if (folderPath) {
-                            pkg = await daemonClient.detectPackage(folderPath);
-                          }
-                        }
-                        if (!pkg) {
-                          void vscode.window.showWarningMessage('Set "nanoDrift.packageName" in settings to use Kill App.');
-                          void webviewView.webview.postMessage({
-                            type: 'toast',
-                            level: 'error',
-                            text: 'Set nanoDrift.packageName to use Kill App.'
-                          });
-                          return;
-                        }
-                        await daemonClient.forceStop(pkg);
-                        void webviewView.webview.postMessage({
-                          type: 'toast',
-                          level: 'success',
-                          text: `Force-stopped ${pkg}`
-                        });
-                      } catch (err: unknown) {
-                        const msg = err instanceof Error ? err.message : String(err);
-                        void webviewView.webview.postMessage({ type: 'toast', level: 'error', text: `Kill failed: ${msg}` });
-                        void vscode.window.showErrorMessage(
-                          `Kill failed: ${msg}`
-                        );
-                      }
-                    })();
-                    break;
+                const pngBase64 = await daemonClient.screenshot();
+                const buf = Buffer.from(pngBase64, "base64");
+                const ts = new Date()
+                  .toISOString()
+                  .split(":")
+                  .join("-")
+                  .split(".")
+                  .join("-");
+                const screenshotsDir = vscode.Uri.joinPath(
+                  folder,
+                  ".nano-drift",
+                  "screenshots",
+                );
+                await vscode.workspace.fs.createDirectory(screenshotsDir);
+                const fileName = `screenshot-${ts}.png`;
+                const outUri = vscode.Uri.joinPath(screenshotsDir, fileName);
+                await vscode.workspace.fs.writeFile(
+                  outUri,
+                  new Uint8Array(buf),
+                );
+                void webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "success",
+                  text: `Saved ${fileName}`,
+                });
+                const choice = await vscode.window.showInformationMessage(
+                  `Screenshot saved: .nano-drift/screenshots/${fileName}`,
+                  "Open",
+                );
+                if (choice === "Open") {
+                  void vscode.commands.executeCommand("vscode.open", outUri);
+                }
+              } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                void webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "error",
+                  text: `Screenshot failed: ${msg}`,
+                });
+                void vscode.window.showErrorMessage(
+                  `Screenshot failed: ${msg}`,
+                );
+              }
+            })();
+            break;
+          }
+          case "rotate":
+            daemonClient
+              .rotate()
+              .then(() =>
+                webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "success",
+                  text: "Rotation toggled.",
+                }),
+              )
+              .catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                void webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "error",
+                  text: `Rotate failed: ${msg}`,
+                });
+                void vscode.window.showErrorMessage(`Rotate failed: ${msg}`);
+              });
+            break;
+          case "killApp": {
+            void (async () => {
+              try {
+                let pkg = vscode.workspace
+                  .getConfiguration("nanoDrift")
+                  .get<string>("packageName", "")
+                  .trim();
+                if (!pkg) {
+                  const folderPath =
+                    vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+                  if (folderPath) {
+                    pkg = await daemonClient.detectPackage(folderPath);
                   }
                 }
-            },
-            undefined,
-            this._context.subscriptions
-        );
-    }
+                if (!pkg) {
+                  void vscode.window.showWarningMessage(
+                    'Set "nanoDrift.packageName" in settings to use Kill App.',
+                  );
+                  void webviewView.webview.postMessage({
+                    type: "toast",
+                    level: "error",
+                    text: "Set nanoDrift.packageName to use Kill App.",
+                  });
+                  return;
+                }
+                await daemonClient.forceStop(pkg);
+                void webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "success",
+                  text: `Force-stopped ${pkg}`,
+                });
+              } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                void webviewView.webview.postMessage({
+                  type: "toast",
+                  level: "error",
+                  text: `Kill failed: ${msg}`,
+                });
+                void vscode.window.showErrorMessage(`Kill failed: ${msg}`);
+              }
+            })();
+            break;
+          }
+        }
+      },
+      undefined,
+      this._context.subscriptions,
+    );
+  }
 
-    /** Post a message into the live view (e.g. screenSize updates). */
-    public postMessage(msg: unknown): void {
-        void this._view?.webview.postMessage(msg);
-    }
+  /** Post a message into the live view (e.g. screenSize updates). */
+  public postMessage(msg: unknown): void {
+    void this._view?.webview.postMessage(msg);
+  }
 }
 
-function buildWebviewHtml(daemonPort: number, streamCodec: 'png' | 'h264'): string {
-    return /* html */ `<!DOCTYPE html>
+function buildWebviewHtml(
+  daemonPort: number,
+  streamCodec: "png" | "h264",
+): string {
+  return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
